@@ -21,7 +21,7 @@ enum LidAwakeIssue: Error, Equatable, Sendable {
 
     var message: String {
         switch self {
-        case .notAuthorized: "Needs one-time permission. Set it up in Settings → Keep Awake."
+        case .notAuthorized: "Needs one-time permission. Click to set it up."
         case .commandFailed: "macOS didn't accept the change. Lid sleep still works normally."
         case .alreadyDisabledElsewhere: "Sleep is already disabled outside Eyrie, so Eyrie leaves it alone."
         case .busy: "Another copy of Eyrie is controlling lid sleep."

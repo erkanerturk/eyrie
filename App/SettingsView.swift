@@ -3,12 +3,13 @@ import EyrieCore
 import ServiceManagement
 
 struct SettingsView: View {
-    var registry: ModuleRegistry
-    @State private var selection: String? = "general"
+    @Bindable var registry: ModuleRegistry
+
+    private var selection: String? { registry.settingsSelection }
 
     var body: some View {
         NavigationSplitView {
-            List(selection: $selection) {
+            List(selection: $registry.settingsSelection) {
                 Label("General", systemImage: "gearshape")
                     .tag("general")
                 ForEach(registry.modules, id: \.id) { module in

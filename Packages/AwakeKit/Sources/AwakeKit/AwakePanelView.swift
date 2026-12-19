@@ -3,6 +3,7 @@ import EyrieCore
 
 struct AwakePanelView: View {
     @Bindable var module: AwakeModule
+    @Environment(\.openModuleSettings) private var openModuleSettings
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -79,16 +80,35 @@ struct AwakePanelView: View {
                 .controlSize(.small)
         }
         if let issue = module.lid.issue {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                StatusDot(issue.tone)
-                Text(issue.message)
+            if issue == .notAuthorized {
+                Button { openModuleSettings(module.id) } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        issueLine(issue)
+                        Image(systemName: "chevron.forward")
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityHint("Opens Keep Awake settings")
+            } else {
+                issueLine(issue)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
         } else if module.stayAwakeWithLidClosed {
             Text(lidCaption)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+    }
+
+    private func issueLine(_ issue: LidAwakeIssue) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            StatusDot(issue.tone)
+            Text(issue.message)
         }
     }
 

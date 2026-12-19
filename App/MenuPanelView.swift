@@ -75,6 +75,15 @@ struct MenuPanelView: View {
         }
         .padding(12)
         .frame(width: 340)
+        .environment(\.openModuleSettings) { moduleID in
+            registry.settingsSelection = moduleID
+            showSettings()
+        }
+    }
+
+    private func showSettings() {
+        openSettings()
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     private var header: some View {
@@ -83,8 +92,7 @@ struct MenuPanelView: View {
                 .font(.title3.weight(.semibold))
             Spacer()
             GlassIconButton(symbolName: "gearshape") {
-                openSettings()
-                NSApp.activate(ignoringOtherApps: true)
+                showSettings()
             }
             GlassIconButton(symbolName: "power") {
                 NSApp.terminate(nil)
