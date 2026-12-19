@@ -21,6 +21,8 @@ enum LidSleepGuardScript {
     flag() { root_key SleepDisabled; }
     lid_closed() { [ "$(root_key AppleClamshellState)" = Yes ]; }
     sleep_now() { /usr/bin/pmset sleepnow >/dev/null 2>&1; }
+    last_sleep() { /usr/sbin/sysctl -n kern.sleeptime 2>/dev/null; }
+    note() { /usr/bin/logger -t eyrie-lid-guard "$1"; }
     """
 
     /// Arguments: mode (`hold` | `reconcile`), ownership marker path, lease seconds.
@@ -29,6 +31,11 @@ enum LidSleepGuardScript {
     sleep_ok=0 stop=
     trap : PIPE
     trap 'stop=1' TERM INT HUP
+
+    # Not the builtin echo: once Eyrie is dead the pipe is broken, and bash keeps
+    # the unwritten line and leaks it into the next $(...), corrupting whatever
+    # is read there.
+    say() { /bin/echo "$1" 2>/dev/null; }
 
     confirm() {
       i=0
@@ -44,18 +51,26 @@ enum LidSleepGuardScript {
       n=0
       until set_flag 0 && confirm No; do
         n=$((n + 1))
-        if [ $n -ge 5 ]; then echo stuck; exit 12; fi
+        if [ $n -ge 5 ]; then say stuck; exit 12; fi
         /bin/sleep 1
       done
       /bin/rm -f "$marker"
-      echo released
-      # The kernel does not re-evaluate a closed lid when the flag clears.
+      say released
+      note "normal sleep restored, sleep_ok=$sleep_ok"
+      # The kernel does not re-evaluate a closed lid when the flag clears, so
+      # ask for sleep. Success only means the request was queued; the kernel
+      # can still drop it. Repeat until the Mac really slept or the lid opens.
+      [ "$sleep_ok" = 1 ] || return 0
+      slept=$(last_sleep)
       n=0
-      while [ "$sleep_ok" = 1 ] && [ $n -lt 3 ] && lid_closed; do
-        sleep_now && break
+      while [ $n -lt 60 ] && lid_closed && [ "$(last_sleep)" = "$slept" ]; do
+        if [ $((n % 5)) -eq 0 ]; then
+          if sleep_now; then note "sleep requested"; else note "sleep refused"; fi
+        fi
         n=$((n + 1))
         /bin/sleep 1
       done
+      note "done after $n checks"
     }
 
     # A marker means an earlier run set the flag and never confirmed clearing it.
@@ -66,24 +81,24 @@ enum LidSleepGuardScript {
 
     case "$(flag)" in
       No) ;;
-      Yes) echo foreign; exit 10 ;;
-      *) echo failed; exit 11 ;;
+      Yes) say foreign; exit 10 ;;
+      *) say failed; exit 11 ;;
     esac
 
     # Ownership reaches the disk before the setting can.
-    : > "$marker" || { echo failed; exit 11; }
+    : > "$marker" || { say failed; exit 11; }
     /bin/sync
     if ! set_flag 1; then
       if [ "$(flag)" = No ]; then /bin/rm -f "$marker"; else release; fi
-      echo failed
+      say failed
       exit 11
     fi
     if ! confirm Yes; then
       release
-      echo failed
+      say failed
       exit 11
     fi
-    echo on
+    say on
 
     while [ -z "$stop" ] && IFS=' ' read -r -t "$lease" verb arg; do
       case "$verb" in

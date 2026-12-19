@@ -495,8 +495,15 @@ struct LidSleepGuardTests {
               if [ "$1" = 1 ]; then printf Yes > "$d/flag"; else printf No > "$d/flag"; fi
             }
             flag() { /bin/cat "$d/flag"; }
-            lid_closed() { [ -e "$d/lid" ]; }
-            sleep_now() { echo sleep >> "$d/log"; }
+            # Reads through a command substitution, like the real one.
+            lid_closed() { [ "$(/bin/cat "$d/lid" 2>/dev/null)" = Yes ]; }
+            sleep_now() {
+              echo sleep >> "$d/log"
+              # With "drop" present the first request is accepted but ignored.
+              if [ -e "$d/drop" ]; then /bin/rm "$d/drop"; else echo x >> "$d/slept"; fi
+            }
+            last_sleep() { /bin/cat "$d/slept" 2>/dev/null; }
+            note() { :; }
             """,
             lease: 2,
             lockWait: 1
@@ -504,6 +511,9 @@ struct LidSleepGuardTests {
     }
 
     private func touch(_ name: String) { FileManager.default.createFile(atPath: directory.appending(path: name).path, contents: nil) }
+    private func closeLid() throws {
+        try "Yes".write(to: directory.appending(path: "lid"), atomically: true, encoding: .utf8)
+    }
     private func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: directory.appending(path: name).path) }
     private func text(_ name: String) -> String {
         (try? String(contentsOf: directory.appending(path: name), encoding: .utf8)) ?? ""
@@ -540,26 +550,54 @@ struct LidSleepGuardTests {
 
     @Test func closedLidSleepsOnlyAfterTheFlagCleared() async throws {
         defer { cleanUp() }
-        touch("lid")
+        try closeLid()
         let lease = try await backend.acquire(sleepOnRelease: true).get()
         #expect(await lease.release(sleepOnRelease: true))
         #expect(await waitFor(seconds: 5) { text("log").hasSuffix("sleep\n") })
         #expect(text("log") == "set 1\nset 0\nsleep\n")
     }
 
-    /// A killed Eyrie closes its end of the pipe and says nothing.
+    /// `pmset sleepnow` only queues a request, which the kernel may still drop.
+    @Test func droppedSleepRequestIsRepeated() async throws {
+        defer { cleanUp() }
+        try closeLid()
+        touch("drop")
+        let lease = try await backend.acquire(sleepOnRelease: true).get()
+        #expect(await lease.release(sleepOnRelease: true))
+        #expect(await waitFor(seconds: 10) { exists("slept") })
+        #expect(text("log") == "set 1\nset 0\nsleep\nsleep\n")
+    }
+
+    @Test func openingTheLidStopsSleepRequests() async throws {
+        defer { cleanUp() }
+        try closeLid()
+        touch("drop")
+        let lease = try await backend.acquire(sleepOnRelease: true).get()
+        #expect(await lease.release(sleepOnRelease: true))
+        #expect(await waitFor(seconds: 3) { text("log").hasSuffix("sleep\n") })
+        try FileManager.default.removeItem(at: directory.appending(path: "lid"))
+        try await Task.sleep(for: .seconds(6))
+        #expect(text("log") == "set 1\nset 0\nsleep\n")
+    }
+
+    /// A killed Eyrie closes both pipes. The broken *output* pipe matters: bash
+    /// keeps a line it couldn't write and leaks it into the next `$(…)`, which
+    /// once made the guard misread a closed lid and leave the Mac awake.
     @Test func deathOfTheAppRestoresSleep() async throws {
         defer { cleanUp() }
-        touch("lid")
+        try closeLid()
         let input = Pipe()
+        let output = Pipe()
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/lockf")
         process.arguments = backend.guardArguments(mode: "hold", lockWait: 1)
         process.standardInput = input
-        process.standardOutput = FileHandle.nullDevice
+        process.standardOutput = output
         try process.run()
+        try output.fileHandleForWriting.close()
         try input.fileHandleForWriting.write(contentsOf: Data("beat 1\n".utf8))
         #expect(await waitFor(seconds: 5) { text("flag") == "Yes" })
+        try output.fileHandleForReading.close()
         try input.fileHandleForWriting.close()
         #expect(await waitFor(seconds: 5) { text("flag") == "No" && text("log").contains("sleep") })
         #expect(await waitFor(seconds: 5) { !process.isRunning })
