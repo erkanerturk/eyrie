@@ -10,7 +10,7 @@ A modular macOS menu bar app built with SwiftUI and the macOS 26 (Tahoe) **Liqui
 
 | Module | What it does |
 |---|---|
-| **Keep Awake** (`AwakeKit`) | Prevents your Mac from sleeping — indefinitely or for a set duration, with optional display sleep. Can also simulate user activity on a period so chat apps (Teams, Slack, …) don't mark you away |
+| **Keep Awake** (`AwakeKit`) | Prevents your Mac from sleeping — indefinitely or for a set duration, with optional display sleep. Can stay awake with the lid closed, even on battery and without an external display. Can also simulate user activity on a period so chat apps (Teams, Slack, …) don't mark you away |
 | **Focus** (`FocusKit`) | Pomodoro timer with focus/break cycles, notifications, and a daily session counter |
 | **Audio Share** (`AudioShareKit`) | Plays audio on multiple Bluetooth devices simultaneously with per-device volume |
 | **Displays** (`DisplayKit`) | Controls external display brightness over DDC/CI |
@@ -127,7 +127,17 @@ Thin state machine over `PowerAssertionService`. The "allow display sleep" setti
 
 The **Simulate activity** switch (session-only: always off after a relaunch, like Keep Awake) runs `ActivitySimulator`: an idle threshold, not a fixed-period timer. Each check is scheduled for the moment the HID idle clock can cross the configured threshold (`interval - idleTime()`), and only when the user has genuinely been idle that long does it post a 1 pt synthetic mouse move-and-restore via `CGEvent` — so presence-based apps (Teams, Slack, …) don't flip to away, the nudge lands within a bounded delay of the last real input, and real activity always suppresses it. Posting needs the Accessibility (TCC) grant: the panel shows a caution line and prompts while trust is missing, and an untrusted simulator never reports itself as active (the loop keeps polling the grant each tick, so flipping it in System Settings lights things up without re-toggling). It runs with the panel closed, so `setModuleEnabled(_:)` stops/restores it and `shutdown()` kills it on quit.
 
-**Verify:** toggle it on, then `pmset -g assertions | grep Eyrie`. For Simulate activity: enable it, don't touch the mouse, and watch the pointer twitch 1 pt after the interval.
+The **Stay awake with lid closed** switch (session-only, effective only during a Keep Awake session) uses `pmset -a disablesleep 1`, because power assertions only block idle sleep. That setting is system-wide, undocumented, needs root, and survives the process that set it. The design follows from that:
+
+- **Permission.** Settings → Keep Awake → *Set Up…* installs `/etc/sudoers.d/eyrie-lid-sleep` through the macOS administrator dialog. The rule allows exactly `pmset -a disablesleep 0` and `1` for your user, so any process under your account can run those two commands. Eyrie never sees the password.
+- **Guard process.** `LidSleepGuardScript` is the only code that writes the setting. It runs as your user, holds a lock, and restores normal sleep when Eyrie says so, dies, or sends nothing for 30 s.
+- **Ownership.** A marker file in `~/Library/Application Support/Eyrie/` records that Eyrie set it. If a power loss also kills the guard, the next launch uses the marker to repair it. Until Eyrie opens again, the Mac may stay sleepless. A `disablesleep` that was already on is never claimed or cleared.
+- **Cutoffs.** Every 3 s `LidAwakeController` checks battery (default 20%), thermal state, the guard, and the kernel's own `SleepDisabled` value. The setting also blocks macOS's low-battery and overheating sleep, so these checks matter.
+- **Display.** With the lid closed and no external display, the session lets the display sleep, pauses Simulate activity, and runs `pmset displaysleepnow`.
+
+**Remove the permission:** use *Remove…* in Settings, or run `sudo rm /etc/sudoers.d/eyrie-lid-sleep`. Do this before you delete Eyrie; moving the app to the Trash leaves the rule behind. If sleep ever stays disabled, run `sudo pmset -a disablesleep 0`.
+
+**Verify:** toggle it on, then `pmset -g assertions | grep Eyrie`. For the lid mode: `ioreg -rc IOPMrootDomain -d1 | grep SleepDisabled` (`pmset -g` omits the line if the setting was never used). For Simulate activity: enable it, don't touch the mouse, and watch the pointer twitch 1 pt after the interval.
 
 ### FocusKit
 Pomodoro state machine: focus → short break, long break after every N focus sessions (`sessionsBeforeLongBreak`). A naturally finished phase parks in a *pending* state (`pendingPhase`) until the user starts the next one; only an explicit skip enters the next phase immediately. Pausing captures remaining seconds and cancels the phase task; resuming reschedules. The daily counter persists in `UserDefaults` keyed by ISO date.

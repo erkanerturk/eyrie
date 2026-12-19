@@ -38,4 +38,15 @@ struct ProcessRunnerTests {
             _ = try await ProcessRunner.run("/nonexistent/binary")
         }
     }
+
+    /// An administrator dialog can stay open for minutes.
+    @Test func slowChildDoesNotHoldUpOthers() async throws {
+        async let slow = ProcessRunner.run("/bin/sleep", arguments: ["2"])
+        try await Task.sleep(for: .milliseconds(200))
+        let start = ContinuousClock.now
+        let quick = try await ProcessRunner.run("/bin/echo", arguments: ["hi"])
+        #expect(quick.standardOutput == "hi\n")
+        #expect(ContinuousClock.now - start < .seconds(1))
+        _ = try await slow
+    }
 }

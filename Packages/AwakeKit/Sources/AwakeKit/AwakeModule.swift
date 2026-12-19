@@ -56,6 +56,31 @@ public final class AwakeModule: EyrieModule {
         }
     }
 
+    /// Keeps the Mac awake with the lid closed, but only while a Keep Awake
+    /// session runs. Session-only like `simulateActivity`: it weakens the
+    /// Mac's own battery and heat protection, so it must never come back on
+    /// its own. Whether it is in effect is `lid.isOn`, not this switch.
+    public var stayAwakeWithLidClosed = false {
+        didSet {
+            guard stayAwakeWithLidClosed != oldValue else { return }
+            if stayAwakeWithLidClosed { lid.clearIssue() }
+            syncLid()
+            if stayAwakeWithLidClosed, !isSessionActive {
+                Task { await lid.requireAuthorization() }
+            }
+        }
+    }
+
+    /// Battery percentage below which the lid mode turns itself off.
+    public var lidBatteryThreshold: Int {
+        didSet {
+            defaults.set(lidBatteryThreshold, forKey: Self.lidBatteryThresholdKey)
+            lid.batteryThreshold = lidBatteryThreshold
+        }
+    }
+
+    static let lidBatteryThresholds = Array(stride(from: 10, through: 80, by: 5))
+
     public var activityInterval: AwakeActivityInterval {
         didSet {
             defaults.set(activityInterval.rawValue, forKey: Self.activityIntervalKey)
@@ -69,6 +94,9 @@ public final class AwakeModule: EyrieModule {
         }
     }
 
+    let lid: LidAwakeController
+
+    @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private var sessionTask: Task<Void, Never>?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let simulator: ActivitySimulator
@@ -76,6 +104,7 @@ public final class AwakeModule: EyrieModule {
     /// The registry calls `setModuleEnabled(_:)` at launch, so the simulator
     /// stays parked until then even if the switch was flipped before it.
     @ObservationIgnored private var isModuleEnabled = false
+    @ObservationIgnored private var hasReconciledLid = false
 
     private static let presetKey = "awake.preset"
     private static let displaySleepKey = "awake.allowDisplaySleep"
@@ -83,11 +112,24 @@ public final class AwakeModule: EyrieModule {
     /// switch; see `simulateActivity`.
     private static let legacySimulateActivityKey = "awake.simulateActivity"
     private static let activityIntervalKey = "awake.activityInterval"
+    private static let lidBatteryThresholdKey = "awake.lidBatteryThreshold"
 
-    /// `defaults` and `trustCheck` are injectable so tests never write the
-    /// real preferences or depend on the runner's TCC state.
-    public init(defaults: UserDefaults = .standard, trustCheck: (() -> Bool)? = nil) {
+    /// Everything is injectable so tests never write the real preferences,
+    /// depend on the runner's TCC state, wait for real time, or reach the
+    /// system-wide sleep setting (`lidEnvironment` is inert unless the app
+    /// passes `.live`).
+    public init(
+        defaults: UserDefaults = .standard,
+        trustCheck: (() -> Bool)? = nil,
+        lidEnvironment: LidAwakeEnvironment = .inert,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
         self.defaults = defaults
+        self.sleep = sleep
+        let storedThreshold = defaults.integer(forKey: Self.lidBatteryThresholdKey)
+        let threshold = Self.lidBatteryThresholds.contains(storedThreshold) ? storedThreshold : 20
+        lidBatteryThreshold = threshold
+        lid = LidAwakeController(environment: lidEnvironment, batteryThreshold: threshold, sleep: sleep)
         let trustCheck = trustCheck ?? { ActivitySimulator.hasAccessibilityTrust }
         self.trustCheck = trustCheck
         hasAccessibilityTrust = trustCheck()
@@ -99,6 +141,8 @@ public final class AwakeModule: EyrieModule {
         activityInterval = interval
         simulator = ActivitySimulator(interval: interval.seconds)
         simulator.onTick = { [weak self] in self?.refreshAccessibilityTrust() }
+        lid.onGiveUp = { [weak self] in self?.stayAwakeWithLidClosed = false }
+        lid.onLidChange = { [weak self] in self?.lidStateChanged() }
     }
 
     public func start() {
@@ -109,14 +153,15 @@ public final class AwakeModule: EyrieModule {
         if let minutes = selectedPreset.minutes {
             let end = Date.now.addingTimeInterval(TimeInterval(minutes * 60))
             sessionEndDate = end
-            sessionTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(end.timeIntervalSinceNow))
+            sessionTask = Task { [weak self, sleep] in
+                try? await sleep(.seconds(end.timeIntervalSinceNow))
                 guard !Task.isCancelled else { return }
                 self?.sessionExpired()
             }
         } else {
             sessionEndDate = nil
         }
+        syncLid()
     }
 
     public func stop() {
@@ -125,11 +170,16 @@ public final class AwakeModule: EyrieModule {
         sessionEndDate = nil
         isSessionActive = false
         PowerAssertionService.shared.release(token: id)
+        syncLid()
     }
 
     /// The kernel drops assertions with the process, but releasing explicitly
-    /// keeps `pmset -g assertions` clean even if termination is slow.
+    /// keeps `pmset -g assertions` clean even if termination is slow. The lid
+    /// setting is different: it outlives the process, so it goes first and is
+    /// waited for.
     public func shutdown() {
+        lid.shutdown()
+        stayAwakeWithLidClosed = false
         stop()
         isModuleEnabled = false
         syncSimulator()
@@ -137,6 +187,10 @@ public final class AwakeModule: EyrieModule {
 
     public func setModuleEnabled(_ enabled: Bool) {
         isModuleEnabled = enabled
+        if !hasReconciledLid {
+            hasReconciledLid = true
+            lid.reconcileAtLaunch()
+        }
         if !enabled { stop() }
         syncSimulator()
     }
@@ -151,7 +205,8 @@ public final class AwakeModule: EyrieModule {
     }
 
     private func syncSimulator() {
-        let shouldRun = simulateActivity && isModuleEnabled
+        // A nudge would light the built-in display inside a closed lid.
+        let shouldRun = simulateActivity && isModuleEnabled && !lid.isRunningLidClosed
         if shouldRun, !simulator.isRunning {
             simulator.start()
         } else if !shouldRun, simulator.isRunning {
@@ -160,11 +215,26 @@ public final class AwakeModule: EyrieModule {
         refreshAccessibilityTrust()
     }
 
+    private func syncLid() {
+        lid.setWanted(stayAwakeWithLidClosed && isSessionActive)
+    }
+
+    private func lidStateChanged() {
+        if isSessionActive { holdAssertion() }
+        syncSimulator()
+    }
+
+    /// With the lid closed the display may always sleep, whatever the setting
+    /// says; opening the lid brings the user's choice back.
+    var assertionMode: PowerAssertionService.Mode {
+        allowDisplaySleep || lid.isRunningLidClosed ? .allowDisplaySleep : .preventDisplaySleep
+    }
+
     @discardableResult
     private func holdAssertion() -> Bool {
         PowerAssertionService.shared.hold(
             token: id,
-            mode: allowDisplaySleep ? .allowDisplaySleep : .preventDisplaySleep,
+            mode: assertionMode,
             reason: "Eyrie Keep Awake session"
         )
     }

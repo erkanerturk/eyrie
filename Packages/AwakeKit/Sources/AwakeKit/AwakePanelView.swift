@@ -40,6 +40,8 @@ struct AwakePanelView: View {
                     .foregroundStyle(.secondary)
             }
 
+            if module.lid.isSupported { lidSection }
+
             // Same row shape as the card header (label, Spacer, bare switch)
             // so this switch shares the header toggle's trailing column.
             HStack {
@@ -64,6 +66,35 @@ struct AwakePanelView: View {
                 .foregroundStyle(.secondary)
             }
         }
+    }
+
+    @ViewBuilder
+    private var lidSection: some View {
+        HStack {
+            Text("Stay awake with lid closed")
+            Spacer(minLength: 0)
+            Toggle("Stay awake with lid closed", isOn: $module.stayAwakeWithLidClosed)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+        }
+        if let issue = module.lid.issue {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                StatusDot(issue.tone)
+                Text(issue.message)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        } else if module.stayAwakeWithLidClosed {
+            Text(lidCaption)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var lidCaption: String {
+        if module.lid.isOn { return "On. Turns off below \(module.lidBatteryThreshold)% battery or if it gets hot" }
+        return module.isSessionActive ? "Turning on…" : "Takes effect while Keep Awake is on"
     }
 }
 

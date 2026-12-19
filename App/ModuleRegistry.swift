@@ -28,7 +28,7 @@ final class ModuleRegistry {
 
     init() {
         modules = [
-            AwakeModule(),
+            AwakeModule(lidEnvironment: .live),
             FocusModule(),
             DisplayModule(),
             AudioShareModule(),
