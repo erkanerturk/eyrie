@@ -49,7 +49,12 @@ final class LidAwakeController {
     /// Lid closed with no external display, while the mode is on.
     private(set) var isRunningLidClosed = false
 
-    @ObservationIgnored var batteryThreshold: Int
+    @ObservationIgnored var batteryThreshold: Int {
+        didSet {
+            // The warning is stale once the new threshold allows that level.
+            if case .batteryLow(let percent) = issue, percent >= batteryThreshold { issue = nil }
+        }
+    }
     /// The mode gave up; the owner flips its switch off.
     @ObservationIgnored var onGiveUp: (() -> Void)?
     @ObservationIgnored var onLidChange: (() -> Void)?

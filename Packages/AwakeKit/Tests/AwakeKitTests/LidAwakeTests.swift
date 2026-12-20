@@ -295,6 +295,22 @@ struct LidAwakeModuleTests {
         #expect(mac.makeModule(defaults: defaults).lidBatteryThreshold == 50)
     }
 
+    @Test func loweringTheThresholdClearsTheBatteryWarning() async {
+        mac.readings.power = .battery(percent: 63)
+        let module = mac.makeModule()
+        defer { module.stop() }
+        module.lidBatteryThreshold = 65
+        module.start()
+        module.stayAwakeWithLidClosed = true
+        await expectOff(module, issue: .batteryLow(percent: 63))
+
+        module.lidBatteryThreshold = 70
+        #expect(module.lid.issue == .batteryLow(percent: 63), "still too low")
+        module.lidBatteryThreshold = 20
+        #expect(module.lid.issue == nil)
+        #expect(!module.stayAwakeWithLidClosed, "only the warning goes; the switch stays off")
+    }
+
     @Test func unreadablePowerTurnsTheModeOff() async {
         let module = await makeRunningModule()
         defer { module.stop() }
