@@ -1,6 +1,5 @@
 import SwiftUI
 import EyrieCore
-import ServiceManagement
 
 struct SettingsView: View {
     @Bindable var registry: ModuleRegistry
@@ -55,23 +54,18 @@ struct SettingsView: View {
 
 private struct GeneralSettingsView: View {
     var registry: ModuleRegistry
-    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var loginItem = LoginItem()
 
     var body: some View {
         Form {
             Section {
-                Toggle("Launch at login", isOn: $launchAtLogin)
-                    .onChange(of: launchAtLogin) { _, enabled in
-                        do {
-                            if enabled {
-                                try SMAppService.mainApp.register()
-                            } else {
-                                try SMAppService.mainApp.unregister()
-                            }
-                        } catch {
-                            launchAtLogin = SMAppService.mainApp.status == .enabled
-                        }
-                    }
+                Toggle("Launch at login", isOn: Binding(
+                    get: { loginItem.isEnabled },
+                    set: { loginItem.setEnabled($0) }
+                ))
+                if let issue = loginItem.issue {
+                    LoginItemIssueRow(issue: issue, openSettings: loginItem.openSystemSettings)
+                }
             }
             Section("Modules") {
                 ForEach(registry.modules, id: \.id) { module in
@@ -85,5 +79,38 @@ private struct GeneralSettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .onAppear { loginItem.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            loginItem.refresh()
+        }
+    }
+}
+
+private struct LoginItemIssueRow: View {
+    let issue: LoginItem.Issue
+    let openSettings: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            StatusDot(issue == .needsApproval ? .caution : .critical)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            Button("Open Login Items…", action: openSettings)
+                .controlSize(.small)
+        }
+    }
+
+    private var message: String {
+        switch issue {
+        case .needsApproval:
+            "Allow Eyrie in Login Items to finish turning this on."
+        case .enableFailed:
+            "macOS refused to add Eyrie. If Login Items already lists an older copy, remove it, reopen Eyrie and try again."
+        case .disableFailed:
+            "macOS refused to remove Eyrie. Remove it in Login Items instead."
+        }
     }
 }
