@@ -93,16 +93,20 @@ public enum ProcessRunner {
         return output
     }
 
+    /// Not `handle.bytes`: it reads every handle in the process on one serial
+    /// executor, so one slow child (an administrator dialog waiting for a
+    /// password) would hold up the output of all the others.
     private static func readToEnd(_ handle: FileHandle) async -> Data {
-        var data = Data()
-        do {
-            for try await byte in handle.bytes {
-                data.append(byte)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                var data = Data()
+                // Partial output is still useful (e.g. after a timeout kill).
+                while let chunk = try? handle.read(upToCount: 65_536), !chunk.isEmpty {
+                    data.append(chunk)
+                }
+                continuation.resume(returning: data)
             }
-        } catch {
-            // Partial output is still useful (e.g. after a timeout kill).
         }
-        return data
     }
 }
 

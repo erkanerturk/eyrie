@@ -19,6 +19,10 @@ final class ModuleRegistry {
         didSet { UserDefaults.standard.set(Array(enabledIDs), forKey: Self.enabledKey) }
     }
 
+    /// Selected Settings tab: a module id, "general" or "about". Lives here so
+    /// the panel can open Settings on a given module.
+    var settingsSelection: String? = "general"
+
     private static let enabledKey = "registry.enabledModules"
     private static let knownKey = "registry.knownModules"
     /// Modules that shipped before `registry.knownModules` existed. An install
@@ -28,7 +32,7 @@ final class ModuleRegistry {
 
     init() {
         modules = [
-            AwakeModule(),
+            AwakeModule(lidEnvironment: .live),
             FocusModule(),
             DisplayModule(),
             AudioShareModule(),
